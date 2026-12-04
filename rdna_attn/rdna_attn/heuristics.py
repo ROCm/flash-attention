@@ -225,42 +225,25 @@ _D64_TPF = FwdCfg(block_m=128, block_n=64, stages=1, stager="transpose_pf")  # g
 _D128_T = FwdCfg(block_m=128, block_n=64, stages=1, stager="transpose")
 _GFX1103_D64_SK = 4096  # gfx1103 D = 64 fp16: transpose_pf from this key length on (docstring, gfx1103 D = 64 paragraph)
 
-# (gfx prefix, family, backend, D, dtype, causal) -> config, optionally followed by a SeqGuard. gfx: prefix of the gfx
-# name ("gfx1102"), the arch guard; None matches any. family: 11 = gfx11, 12 = gfx12, 0 = other (SIMT only). None
-# matches anything in the other fields. The first matching row wins, so arch-specific rows go before the family rows.
-# A row with a SeqGuard matches only when the sequence lengths are known and satisfy it (pick(..., sq=, sk=)).
+# Key: (gfx name prefix, family, backend, D, dtype, causal) -> config, optionally with a SeqGuard. None matches
+# anything. family is 11 for gfx11, 12 for gfx12, and 0 for everything else (SIMT only). The first matching row wins,
+# so the chip rows come before the family rows. A row with a SeqGuard only matches when the sequence lengths are
+# known and satisfy it (pick(..., sq=, sk=)). The module docstring has the measurements behind each row.
 _ROWS = [
-    # gfx1102: 128x64 direct spilled there with the legacy P conversion (see SPILLING_GFX), so causal D = 128 takes
-    # 128x32. Kept because only gfx1103 hardware was measured; gfx1103 has no row and takes the family row below
-    # (128x64 transpose, 1.52x faster on a 780M iGPU).
+    # gfx1102, causal D = 128: 128x32, because 128x64 direct spilled there. Not measured again since.
     (("gfx1102", 11, "wmma", 128, None, True), _D128_FULL),
-    # gfx1103 (Radeon 780M iGPU) D = 128, both causal values: 128x64 transpose_pf is 1.53x (non-causal) / 1.42x (causal)
-    # faster than 128x64 transpose with the K/V fast path (measured on a Radeon 780M). Chip-specific: gfx1100
-    # prefers plain transpose, gfx1102 is unmeasured. Placed after the gfx1102 guard row, before the family rows.
+    # gfx1103 (Radeon 780M), D = 128: transpose_pf, 1.4-1.5x faster than transpose on that chip.
     (("gfx1103", 11, "wmma", 128, None, None), _D128_TPF),
-    # gfx1103 D = 64, fp16 only (bf16 / GQA unmeasured): transpose_pf wins every measured cell from S = 4096 (+8..+46%)
-    # but is within -5..+6% (down to 0.85 unpaired) below it, so the row is guarded by the key length; below it or with
-    # unknown lengths the family row (128x64 transpose) applies. See the gfx1103 D = 64 docstring paragraph.
+    # gfx1103, D = 64, fp16: transpose_pf from 4096 keys on. Shorter or unknown lengths take the family row.
     (("gfx1103", 11, "wmma", 64, "fp16", None), _D64_TPF, SeqGuard(sk_min=_GFX1103_D64_SK)),
-    # gfx1151 (Radeon 8060S iGPU) D = 128, both causal values and dtypes: 128x64 transpose_pf is 6-12% faster than the
-    # shared 128x64 transpose at S = 4096-8192 (non-causal also at S = 1024) and 11-25% faster in the causal S = 16384-32768 cells;
-    # flat (-3..+1%) in the causal S <= 2048 and GQA prefill cells; the non-causal S >= 16384 cells (-2.3..+2.8%) are dominated
-    # by the dispatch order (gfx1151 docstring paragraph). Chip-specific: gfx1100 prefers plain
-    # transpose, gfx1150 is unmeasured. D = 64 on gfx1151 keeps the family row (transpose_pf within -2..+3%, no consistent sign).
-    # Placed before the family rows; the SPILLING_GFX entry below covers gfx1150 only, so this pick is not marked as spilling.
+    # gfx1151 (Radeon 8060S), D = 128: transpose_pf. D = 64 takes the family row.
     (("gfx1151", 11, "wmma", 128, None, None), _D128_TPF),
-    # NOT ACTIVE (understood; transpose_sp stays opt-in): gfx1100 / gfx1101 D = 128 causal with sq <= sk and
-    # sk <= 16384 would use FwdCfg(128, 64, 1, "transpose_sp") through SeqGuard(sk_max=16384, sq_le_sk=True): avg +4.65%
-    # over 128x64 transpose, worst case -4.5% (bf16 MHA S = 2048, B = 1). Non-causal D = 128: transpose_sp only for
-    # sk <= 12288.
-    # RDNA3 (family 11) and gfx1150 (unmeasured): tuned on gfx1100; gfx1151 D = 64 takes these rows too. D = 64 and D = 128 (both
-    # causal values) use the transposed-V stager; 128x64 transpose wins D = 128 non-causal at every S = 1024-32768 (+6-9%).
+    # transpose_sp has no row: it stays opt-in (module docstring).
+    # RDNA3 and RDNA3.5 (family 11), tuned on gfx1100: transposed V.
     ((None, 11, "wmma", 64, None, None), _D64_T),
     ((None, 11, "wmma", 128, None, None), _D128_T),
     ((None, 11, "simt", None, None, None), _DEFAULT),
-    # gfx12 (gfx1200 and gfx1201; measured on one gfx1201, power-capped; see the gfx12 paragraph of the docstring):
-    # transposed V, 128x64, one stage. transpose_pf wins D = 128 and non-causal D = 64 (1.31-1.41x the old default
-    # with the K/V fast path); plain transpose wins causal D = 64. Before the generic family-12 row.
+    # RDNA4 (family 12), tuned on one gfx1201: transpose_pf, except plain transpose for causal D = 64.
     ((None, 12, "wmma", 128, None, None), _D128_TPF),
     ((None, 12, "wmma", 64, None, False), _D64_TPF),
     ((None, 12, "wmma", 64, None, True), _D64_T),

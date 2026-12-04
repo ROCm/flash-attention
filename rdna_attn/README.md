@@ -78,6 +78,8 @@ Environment variables:
 
 ## Architecture
 
+For background on the WMMA and LDS techniques used here, see "Related reading".
+
 ### Source layout
 
 | Path | Content |
@@ -696,6 +698,19 @@ items"). It is not a hardware limit: other GEMM implementations and higher power
   100 W reaches a higher absolute rate for the same kernel. Absolute TFLOP/s therefore transfer between systems only roughly; ratios
   between implementations measured on one system and per-clock numbers (TFLOP/s divided by the shader clock) transfer better. The
   reference rate of a system is its sustained fp16 matmul rate (PyTorch's `torch.mm`), not the nominal peak and not a limit.
+
+## Related reading
+
+Two posts on the ROCm blog build a GEMM kernel for the same GPUs one optimization at a time. Several techniques
+this kernel uses are explained there on a smaller loop: the WMMA fragment and accumulator layouts of RDNA3 and
+RDNA4 (see "MMA policy"), LDS padding against bank conflicts (`SmemPad`), prefetches interleaved with the matrix
+instructions and one LDS buffer against two (see "K/V stager"), and block ordering for cache reuse (see
+"Workgroup dispatch order").
+
+- [FP16 GEMM Optimization on AMD RDNA 3 and RDNA 4 Architectures](https://rocm.blogs.amd.com/software-tools-optimization/rdna-fp16-gemm/README.html):
+  an fp16 GEMM on gfx1100, gfx1151 and gfx1201, measured against hipBLASLt.
+- [FP8 GEMM Optimization on AMD RDNA 4 Architecture](https://rocm.blogs.amd.com/software-tools-optimization/rdna-fp8-gemm/README.html):
+  the same kernel ported to FP8 on gfx1201. `rdna_attn` has no FP8 path (see "Scope and status").
 
 ## License
 
