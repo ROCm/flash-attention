@@ -233,7 +233,12 @@ def rename_cpp_to_cu(cpp_files, generated_rdna_bfloat16_override=None):
 
 def validate_and_update_archs(archs):
     # List of allowed architectures
-    allowed_archs = ["native", "gfx90a", "gfx942", "gfx950", "gfx1100", "gfx1101", "gfx1102", "gfx1150", "gfx1151", "gfx1200", "gfx1201", "gfx1250"]
+    allowed_archs = [
+        "native", "gfx90a", "gfx942", "gfx950",
+        "gfx1100", "gfx1101", "gfx1102", "gfx1150", "gfx1151",
+        "gfx1170", "gfx1171", "gfx11-7-generic",
+        "gfx1200", "gfx1201", "gfx1250",
+    ]
 
     # Validate if each element in archs is in allowed_archs
     assert all(
@@ -572,7 +577,11 @@ elif not SKIP_CUDA_BUILD and IS_ROCM:
         check_if_rocm_home_none("flash_attn")
         cc_flag = [f"--offload-arch={arch}" for arch in kernel_targets]
         # Match CK's configure-time target definition in both compiler passes.
-        ck_target_ids = ",".join(f"0x{arch[3:]}" for arch in kernel_targets)
+        # CK encodes GFX11_7_GENERIC as 0x117F.
+        ck_target_ids = ",".join(
+            "0x117F" if arch == "gfx11-7-generic" else f"0x{arch[3:]}"
+            for arch in kernel_targets
+        )
         ck_framework_flags = [f"-DCK_CMAKE_GPU_TARGET_IDS={ck_target_ids}"]
         # CK's unified framework selects device code from the first configured target
         # and does not yet support gfx1250, so use it only for single non-gfx1250 builds.
