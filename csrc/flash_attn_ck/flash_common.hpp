@@ -9,6 +9,11 @@
 #include <torch/nn/functional.h>
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAGuard.h>
+#include <string>
+
+#ifdef USE_ROCM
+#include <hip/hip_runtime.h>
+#endif
 
 #ifdef OLD_GENERATOR_PATH
 #include <ATen/CUDAGeneratorImpl.h>
@@ -71,6 +76,13 @@ inline int num_splits_heuristic_ck(int batch_nheads_mblocks, int num_SMs, int nu
     return 1;
 }
 
-int override_num_splits_if_necessary(int batch, int nhead, int max_seqlen_q, int hdim_v, float p_drop, int num_splits);
+int override_num_splits_if_necessary(int batch,
+                                     int nhead,
+                                     int nhead_k,
+                                     int max_seqlen_q,
+                                     int max_seqlen_k,
+                                     int hdim_v,
+                                     float p_drop,
+                                     int num_splits);
 
 } // namespace flash

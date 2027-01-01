@@ -109,6 +109,7 @@ struct CollectiveEpilogueBwd {
         Element* ptr_dV;
         ShapedKV const shape_dV;
         StridedKV const stride_dV;
+        int const num_batch;
         int const num_heads_q;
         int* dk_semaphore;
         int* dv_semaphore;
@@ -358,7 +359,7 @@ struct CollectiveEpilogueBwdGQA {
     };
     using TensorStorage = std::conditional_t<Use_TMA, TensorStorageTMA, TensorStorageSTG>;
 
-    using ShapedKV = cute::Shape<int32_t, int32_t, int32_t>;  // (seqlen_k_rounded * d, head, batch)
+    using ShapedKV = cute::Shape<int64_t, int32_t, int32_t>;  // (seqlen_k_rounded * d, head, batch)
     using StridedKV = cute::Stride<_1, int64_t, int64_t>;
 
     // Host side kernel arguments
@@ -369,7 +370,8 @@ struct CollectiveEpilogueBwdGQA {
         ElementAccum* ptr_dVaccum;
         ShapedKV const shape_dVaccum;
         StridedKV const stride_dVaccum;
-        int num_heads_q;
+        int const num_batch;
+        int const num_heads_q;
         int* dk_semaphore;
         int* dv_semaphore;
         int const* cu_seqlens;
@@ -387,6 +389,7 @@ struct CollectiveEpilogueBwdGQA {
         cutlass::FastDivmod qhead_per_khead_divmod;
         int* dk_semaphore;
         int* dv_semaphore;
+        int const num_batch;
         int const* cu_seqlens = nullptr;
         int const* seqused = nullptr;
     };
@@ -400,7 +403,7 @@ struct CollectiveEpilogueBwdGQA {
         return {args.ptr_dKaccum, args.shape_dKaccum, args.stride_dKaccum, args.ptr_dVaccum, args.shape_dVaccum, args.stride_dVaccum,
                 cutlass::FastDivmod(cute::ceil_div(args.num_heads_q, get<1>(args.shape_dKaccum))),
                 args.dk_semaphore, args.dv_semaphore,
-                args.cu_seqlens, args.seqused};
+                args.num_batch, args.cu_seqlens, args.seqused};
     }
 
     /// Issue Tma Descriptor Prefetch -- ideally from a single thread for best performance
@@ -426,12 +429,12 @@ struct CollectiveEpilogueBwdGQA {
         Tensor sdKV_flat = make_tensor(make_smem_ptr(shared_storage.tensors.epilogue.smem_dkv.data()), SmemLayoutdKVaccumFlat{});
         static constexpr int dKV_TMA_num_bytes = CUTE_STATIC_V(size(sdKV_flat)) * sizeof(ElementAccum);
 
-        flash::SeqlenInfo<Varlen, kBlockN> seqlen_info{bidb, size<0>(params.shape_dKaccum), params.cu_seqlens, params.seqused};
+        flash::SeqlenInfo<Varlen, kBlockN> seqlen_info{bidb, static_cast<int>(size<0>(params.shape_dKaccum)), params.cu_seqlens, params.seqused};
         bool const is_varlen = Varlen && params.cu_seqlens;
         Tensor mdKaccum = make_tensor(make_gmem_ptr(params.ptr_dKaccum), params.shape_dKaccum, params.stride_dKaccum)(_, bidh_kv, !is_varlen ? bidb : 0);
         Tensor mdVaccum = make_tensor(make_gmem_ptr(params.ptr_dVaccum), params.shape_dVaccum, params.stride_dVaccum)(_, bidh_kv, !is_varlen ? bidb : 0);
-        Tensor gdKaccum = local_tile(domain_offset(make_coord(seqlen_info.offset_padded * kHeadDim), mdKaccum), Shape<Int<kBlockN * kHeadDim>>{}, make_coord(n_block));  // (M * K)
-        Tensor gdVaccum = local_tile(domain_offset(make_coord(seqlen_info.offset_padded * kHeadDim), mdVaccum), Shape<Int<kBlockN * kHeadDim>>{}, make_coord(n_block));  // (M * K)
+        Tensor gdKaccum = local_tile(domain_offset(make_coord(int64_t(seqlen_info.offset_padded) * kHeadDim), mdKaccum), Shape<Int<kBlockN * kHeadDim>>{}, make_coord(int64_t(n_block)));  // (M * K)
+        Tensor gdVaccum = local_tile(domain_offset(make_coord(int64_t(seqlen_info.offset_padded) * kHeadDim), mdVaccum), Shape<Int<kBlockN * kHeadDim>>{}, make_coord(int64_t(n_block)));  // (M * K)
 
         R2STiledCopydKVaccum r2s_tiled_copy_dKVaccum;
         auto r2s_thr_copy_dKVaccum = r2s_tiled_copy_dKVaccum.get_thread_slice(thread_idx);
@@ -449,8 +452,8 @@ struct CollectiveEpilogueBwdGQA {
             cute::copy(r2s_tiled_copy_dKVaccum, taccdKVrdV, tdKVsdKVaccum);
         }
 
-        // int const num_batch = params.num_batch;
-        int const num_batch = get<2>(params.shape_dKaccum);
+        int const num_batch = params.num_batch;
+        // int const num_batch = get<2>(params.shape_dKaccum); // erroneously returns 1 for varlen
         int const num_head_kv = get<1>(params.shape_dKaccum);
         int *lock_ptr = !Deterministic ? nullptr : params.dv_semaphore + bidb * num_head_kv + bidh_kv;
         using Barrier = cutlass::GenericBarrier<cutlass::detail::SyncwarpSync>;
