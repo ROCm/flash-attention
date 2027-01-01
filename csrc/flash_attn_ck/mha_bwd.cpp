@@ -376,8 +376,9 @@ mha_bwd(const at::Tensor &dout,                   // batch_size x seqlen_q x num
         // See Note [Acquire lock when using random generators]
         std::lock_guard<std::mutex> lock(gen->mutex_);
         auto philox_args = gen->philox_cuda_state(counter_offset);
+        // Current stream, not stream 0: see mha_fwd.cpp.
         hipLaunchKernelGGL(
-            flash::ParsePhiloxCudaState, dim3(1), dim3(64), 0, 0,
+            flash::ParsePhiloxCudaState, dim3(1), dim3(64), 0, stream,
             philox_args, reinterpret_cast<uint64_t*>(rng_state.data_ptr()));
     }
 

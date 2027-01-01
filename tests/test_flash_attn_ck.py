@@ -1689,3 +1689,44 @@ def test_flash_attn_varlen_deterministic(seqlen_q, seqlen_k, swap_sq_sk, d, caus
         assert torch.equal(dv, dv0)
         assert torch.equal(dk, dk0)
         assert torch.equal(dq, dq0)
+
+
+@pytest.mark.parametrize("varlen", [False, True])
+def test_flash_attn_dropout_cuda_graph_replay(varlen):
+    """Dropout must draw a new mask on every CUDA graph replay, and match eager calls."""
+    device = "cuda"
+    torch.manual_seed(0)
+    batch, seqlen, nheads, d = 2, 512, 4, 16
+    q, k, v = (
+        torch.randn(batch, seqlen, nheads, d, device=device, dtype=torch.bfloat16)
+        for _ in range(3)
+    )
+    cu_seqlens = torch.arange(0, (batch + 1) * seqlen, seqlen, dtype=torch.int32, device=device)
+
+    def attn():
+        if varlen:
+            return flash_attn_varlen_func(
+                q.flatten(0, 1), k.flatten(0, 1), v.flatten(0, 1),
+                cu_seqlens, cu_seqlens, seqlen, seqlen, dropout_p=0.1, causal=True,
+            )
+        return flash_attn_func(q, k, v, dropout_p=0.1, causal=True)
+
+    gen = torch.cuda.default_generators[torch.cuda.current_device()]
+    attn()  # warm up outside the graph
+    graph = torch.cuda.CUDAGraph()
+    graph.register_generator_state(gen)
+    with torch.cuda.graph(graph):
+        out = attn()
+
+    torch.cuda.manual_seed(1234)
+    state = gen.get_state()
+    eager = [attn().clone() for _ in range(3)]
+    gen.set_state(state)
+    replayed = []
+    for _ in range(3):
+        graph.replay()
+        replayed.append(out.clone())
+
+    assert not torch.equal(replayed[0], replayed[1]), "dropout mask frozen at capture"
+    for e, r in zip(eager, replayed):
+        assert torch.equal(e, r)

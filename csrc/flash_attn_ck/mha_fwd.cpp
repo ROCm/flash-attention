@@ -285,6 +285,15 @@ mha_fwd(at::Tensor &q,                            // batch_size x seqlen_q x num
     auto rng_state = torch::empty({2}, opts.dtype(torch::kInt64));
     auto rng_state_ptr = reinterpret_cast<uint64_t*>(rng_state.data_ptr());
 
+    // The Philox seed/offset kernel must run on the current stream, like the attention kernel
+    // that reads rng_state: on stream 0 it is not captured into a CUDA graph, and every replay
+    // would reuse the dropout mask of the capture.
+#ifdef HIPIFY_V2
+    auto stream = at::cuda::getCurrentCUDAStream().stream();
+#else
+    auto stream = at::cuda::getCurrentHIPStream().stream();
+#endif
+
     if (p_dropout > 0.0)  {
         auto gen = at::get_generator_or_default<at::CUDAGeneratorImpl>(
             gen_, at::cuda::detail::getDefaultCUDAGenerator());
@@ -292,16 +301,11 @@ mha_fwd(at::Tensor &q,                            // batch_size x seqlen_q x num
         std::lock_guard<std::mutex> lock(gen->mutex_);
         auto philox_args = gen->philox_cuda_state(counter_offset);
         hipLaunchKernelGGL(
-            flash::ParsePhiloxCudaState, dim3(1), dim3(64), 0, 0, philox_args, rng_state_ptr);
+            flash::ParsePhiloxCudaState, dim3(1), dim3(64), 0, stream, philox_args, rng_state_ptr);
     }
 
     if (seqlen_k > 0) {
         auto drop_seed_offset = std::make_pair(rng_state_ptr, rng_state_ptr + 1);
-#ifdef HIPIFY_V2
-        auto stream = at::cuda::getCurrentCUDAStream().stream();
-#else
-        auto stream = at::cuda::getCurrentHIPStream().stream();
-#endif
         ck_tile::stream_config stream_config{stream};
 
         auto traits =
